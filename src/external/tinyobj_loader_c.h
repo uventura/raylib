@@ -595,7 +595,11 @@ static void destroy_hash_table(hash_table_t* hash_table)
   TINYOBJ_FREE(hash_table->hashes);
 }
 
-/* Insert with quadratic probing */
+/* Insert with linear probing.
+ * NOTE(caliandra): upstream used quadratic probing, which only visits a subset of the slots
+ * and could fail while free slots remained; combined with hash_table_set() never growing in
+ * that case, LoadModel() spun forever on .mtl files with ~10+ materials. Linear probing
+ * succeeds whenever any slot is free. */
 static int hash_table_insert_value(unsigned long hash, long value, hash_table_t* hash_table)
 {
   /* Insert value */
@@ -609,7 +613,7 @@ static int hash_table_insert_value(unsigned long hash, long value, hash_table_t*
   {
     if (i >= hash_table->capacity)
       return HASH_TABLE_ERROR;
-    index = (start_index + (i * i)) % hash_table->capacity; 
+    index = (start_index + i) % hash_table->capacity;
   }
 
   entry = hash_table->entries + index;
@@ -667,8 +671,8 @@ static void hash_table_maybe_grow(unsigned int new_n, hash_table_t* hash_table)
   new_hash_table.capacity = new_capacity;
   new_hash_table.n = hash_table->n;
 
-  /* Rehash */
-  for (i = 0; i < hash_table->capacity; i++)
+  /* Rehash (only the n stored hashes are valid; the rest of the array is uninitialized) */
+  for (i = 0; i < hash_table->n; i++)
   {
     hash_table_entry_t* entry = hash_table_find(hash_table->hashes[i], hash_table);
     hash_table_insert_value(hash_table->hashes[i], entry->value, &new_hash_table);
@@ -698,11 +702,12 @@ static void hash_table_set(const char* name, unsigned int val, hash_table_t* has
   /* Expand if necessary
    * Grow until the element has been added
    */
-  do
+  hash_table_maybe_grow(hash_table->n + 1, hash_table);
+  while (hash_table_insert(hash, (long)val, hash_table) != HASH_TABLE_SUCCESS)
   {
-    hash_table_maybe_grow(hash_table->n + 1, hash_table);
+    /* Insertion failed: force the table to grow instead of retrying forever */
+    hash_table_maybe_grow(hash_table->capacity + 1, hash_table);
   }
-  while (hash_table_insert(hash, (long)val, hash_table) != HASH_TABLE_SUCCESS);
 }
 
 static long hash_table_get(const char* name, hash_table_t* hash_table)
